@@ -24,7 +24,7 @@ WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"]
 MOODS = ["🔥 集中モード", "😊 充実！", "😴 眠い...", "🤔 もやもや", "🌈 のんびり"]
 MAX_TASKS = 6
 KPT_MAX = 5
-APP_VERSION = "2026-12-03 journal-v5"
+APP_VERSION = "2026-12-03 split-v6"
 # カテゴリ → (入力欄キー接頭辞, 項目数キー接頭辞)
 KPT_CFG = {"k": ("kk_", "nk_"), "p": ("pp_", "np_"), "t": ("tt_", "ntt_")}
 REACTS = [("👏", "すごい！"), ("🔥", "燃えてる！"), ("🙌", "わかる！")]
@@ -87,6 +87,7 @@ def to_int(v, default=0):
 _ss = st.session_state
 _ss.setdefault("user", None)  # {"email", "nickname", "hash"}
 _ss.setdefault("week_start", monday_of(TODAY))
+_ss.setdefault("selected_day", TODAY.isoformat())
 _ss.setdefault("celebrated", set())
 _ss.setdefault("peer_posts", [])
 _ss.setdefault("store", {})
@@ -339,6 +340,7 @@ def load_user_data(res, email, nickname, pw_hash):
 
     ss.peer_posts = parse_square(res.get("square"), email)
     ss.week_start = monday_of(TODAY)
+    ss.selected_day = TODAY.isoformat()
     ss.user = {"email": email, "nickname": nickname, "hash": pw_hash}
 
 
@@ -397,11 +399,14 @@ def carry_over(ds, next_ds, d):
 
 
 def shift_week(days):
-    st.session_state.week_start = st.session_state.week_start + timedelta(days=days)
+    ss = st.session_state
+    ss.week_start = ss.week_start + timedelta(days=days)
+    ss.selected_day = (date.fromisoformat(ss.selected_day) + timedelta(days=days)).isoformat()
 
 
 def this_week():
     st.session_state.week_start = monday_of(TODAY)
+    st.session_state.selected_day = TODAY.isoformat()
 
 
 def collect_day(d):
@@ -538,7 +543,7 @@ def logout():
 st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700;800&family=Inter:wght@400;500;600;700&family=Zen+Maru+Gothic:wght@400;500;700;900&display=swap');
-:root { --ink:#18181B; --ink2:#09090B; --mute:#71717A; --faint:#A1A1AA; --line:#D4D4D8; --paper:#FCFBF9; --bg:#ECEAE4; }
+:root { --ink:#18181B; --ink2:#000000; --mute:#71717A; --faint:#A1A1AA; --line:#D4D4D8; --paper:#FCFBF9; --bg:#ECEAE4; }
 .stApp, .stApp input, .stApp textarea, .stApp button, .stMarkdown, .stApp label {
     font-family: 'Inter', 'Zen Maru Gothic', 'Hiragino Maru Gothic ProN', 'Hiragino Sans', sans-serif;
 }
@@ -592,25 +597,25 @@ div[class*="st-key-pp_"] div[data-baseweb="base-input"], div[class*="st-key-pp_"
 div[class*="st-key-tt_"] div[data-baseweb="base-input"], div[class*="st-key-tt_"] input { background:#EFF6FF !important; }
 div[class*="st-key-kk_"] input, div[class*="st-key-pp_"] input, div[class*="st-key-tt_"] input {
     border:0 !important; box-shadow:none !important; padding-left:10px;
-    color:#09090B !important; -webkit-text-fill-color:#09090B !important; caret-color:#09090B !important; color-scheme:light !important;
+    color:#000000 !important; -webkit-text-fill-color:#000000 !important; caret-color:#000000 !important; color-scheme:light !important;
     font-weight:600 !important; }
 div[class*="st-key-kk_"] input:focus, div[class*="st-key-pp_"] input:focus, div[class*="st-key-tt_"] input:focus {
-    border:0 !important; box-shadow:none !important; -webkit-text-fill-color:#09090B !important; color:#09090B !important; }
+    border:0 !important; box-shadow:none !important; -webkit-text-fill-color:#000000 !important; color:#000000 !important; }
 div[class*="st-key-kk_"] input::placeholder, div[class*="st-key-pp_"] input::placeholder, div[class*="st-key-tt_"] input::placeholder {
     color:#71717A !important; -webkit-text-fill-color:#71717A !important; opacity:1 !important; font-weight:400; }
 div[class*="st-key-kk_"] div[data-baseweb="input"]:focus-within { border-color:#10b981 !important; box-shadow:0 0 0 2px rgba(16,185,129,.18); }
 div[class*="st-key-pp_"] div[data-baseweb="input"]:focus-within { border-color:#ef4444 !important; box-shadow:0 0 0 2px rgba(239,68,68,.18); }
 div[class*="st-key-tt_"] div[data-baseweb="input"]:focus-within { border-color:#3b82f6 !important; box-shadow:0 0 0 2px rgba(59,130,246,.18); }
 /* 保険：placeholderの先頭 [K]/[P]/[T] で判定（st-keyクラスが無い古いStreamlitでも効く） */
-input[placeholder^="[K]"] { background:#ECFDF5 !important; color:#09090B !important; -webkit-text-fill-color:#09090B !important; caret-color:#09090B !important; color-scheme:light !important; border:0 !important; box-shadow:none !important; font-weight:600 !important; }
+input[placeholder^="[K]"] { background:#ECFDF5 !important; color:#000000 !important; -webkit-text-fill-color:#000000 !important; caret-color:#000000 !important; color-scheme:light !important; border:0 !important; box-shadow:none !important; font-weight:600 !important; }
 input[placeholder^="[K]"]::placeholder { color:#71717A !important; -webkit-text-fill-color:#71717A !important; opacity:1 !important; font-weight:400; }
 div[data-baseweb="input"]:has(input[placeholder^="[K]"]), div[data-baseweb="base-input"]:has(input[placeholder^="[K]"]) { background:#ECFDF5 !important; }
 div[data-baseweb="input"]:has(input[placeholder^="[K]"]) { border:1px solid #6EE7B7 !important; border-radius:6px !important; }
-input[placeholder^="[P]"] { background:#FEF2F2 !important; color:#09090B !important; -webkit-text-fill-color:#09090B !important; caret-color:#09090B !important; color-scheme:light !important; border:0 !important; box-shadow:none !important; font-weight:600 !important; }
+input[placeholder^="[P]"] { background:#FEF2F2 !important; color:#000000 !important; -webkit-text-fill-color:#000000 !important; caret-color:#000000 !important; color-scheme:light !important; border:0 !important; box-shadow:none !important; font-weight:600 !important; }
 input[placeholder^="[P]"]::placeholder { color:#71717A !important; -webkit-text-fill-color:#71717A !important; opacity:1 !important; font-weight:400; }
 div[data-baseweb="input"]:has(input[placeholder^="[P]"]), div[data-baseweb="base-input"]:has(input[placeholder^="[P]"]) { background:#FEF2F2 !important; }
 div[data-baseweb="input"]:has(input[placeholder^="[P]"]) { border:1px solid #FCA5A5 !important; border-radius:6px !important; }
-input[placeholder^="[T]"] { background:#EFF6FF !important; color:#09090B !important; -webkit-text-fill-color:#09090B !important; caret-color:#09090B !important; color-scheme:light !important; border:0 !important; box-shadow:none !important; font-weight:600 !important; }
+input[placeholder^="[T]"] { background:#EFF6FF !important; color:#000000 !important; -webkit-text-fill-color:#000000 !important; caret-color:#000000 !important; color-scheme:light !important; border:0 !important; box-shadow:none !important; font-weight:600 !important; }
 input[placeholder^="[T]"]::placeholder { color:#71717A !important; -webkit-text-fill-color:#71717A !important; opacity:1 !important; font-weight:400; }
 div[data-baseweb="input"]:has(input[placeholder^="[T]"]), div[data-baseweb="base-input"]:has(input[placeholder^="[T]"]) { background:#EFF6FF !important; }
 div[data-baseweb="input"]:has(input[placeholder^="[T]"]) { border:1px solid #93C5FD !important; border-radius:6px !important; }
@@ -683,7 +688,7 @@ div[class*="st-key-addK_"] button, div[class*="st-key-addP_"] button, div[class*
 .pt .ptx { flex:1; }
 .pt.done .ptx { color:var(--faint); text-decoration:line-through; }
 .pt .ok { font-size:.7rem; color:var(--mute); font-weight:600; }
-.pk { border-radius:6px; padding:6px 10px; margin-bottom:6px; font-size:.86rem; font-weight:600; border:1px solid; color:#09090B; }
+.pk { border-radius:6px; padding:6px 10px; margin-bottom:6px; font-size:.86rem; font-weight:600; border:1px solid; color:#000000; }
 .pk b { display:block; font-size:.66rem; letter-spacing:.1em; font-weight:700; color:var(--mute); }
 .pk-k { border-color:#6EE7B7; background:#ECFDF5; }
 .pk-p { border-color:#FCA5A5; background:#FEF2F2; }
@@ -691,6 +696,42 @@ div[class*="st-key-addK_"] button, div[class*="st-key-addP_"] button, div[class*
 .share-note { color:var(--mute); font-size:.85rem; }
 @media (max-width: 800px) { .peer-body, .weekbar { grid-template-columns: 1fr; } .stat { padding:2px 12px; } }
 @media (prefers-reduced-motion: reduce) { .stamp { animation: none; } .stButton > button { transition:none; } }
+
+/* 「マイ計画」左右2分割 */
+[data-testid="stColumn"]:has(div[class*="st-key-plan_right"]), [data-testid="column"]:has(div[class*="st-key-plan_right"]) {
+    border-left:1px solid var(--ink); padding-left:1.8rem !important; }
+@media (max-width: 640px) {
+  [data-testid="stColumn"]:has(div[class*="st-key-plan_right"]), [data-testid="column"]:has(div[class*="st-key-plan_right"]) {
+      border-left:0; padding-left:0 !important; border-top:1px solid var(--ink); padding-top:1.2rem; margin-top:1rem; }
+  div[class*="st-key-weeknav"] [data-testid="stHorizontalBlock"] { flex-direction:row !important; flex-wrap:nowrap !important; }
+  div[class*="st-key-weeknav"] [data-testid="stColumn"], div[class*="st-key-weeknav"] [data-testid="column"] { min-width:0 !important; width:auto !important; flex:1 1 0 !important; }
+}
+.hero-mini { padding:10px 2px; margin:0 0 12px; }
+.hero-mini .ring { width:48px; height:48px; } .hero-mini .ring i { width:40px; height:40px; font-size:.75rem; }
+.hero-mini .stat { padding:2px 14px; min-width:70px; } .hero-mini .stat b { font-size:1.2rem; }
+.sec-gap { margin-top:18px; }
+.weeklabel { color:var(--mute); font-weight:600; font-family:'DM Sans','Inter',sans-serif; font-size:.85rem; margin:8px 0 4px; }
+
+/* 1行スケジュール（行全体が透明ボタンでクリック可能） */
+div[class*="st-key-dayrow_"] { position:relative; gap:0 !important; }
+div[class*="st-key-dayrow_"]:hover .dayrow { background:rgba(24,24,27,.04); }
+div[class*="st-key-daysel_"] { position:absolute !important; inset:0; z-index:3; margin:0 !important; width:100% !important; height:100%; }
+div[class*="st-key-daysel_"] button { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; border-radius:0; }
+.dayrow { display:flex; align-items:center; gap:8px; padding:10px 6px; border-bottom:1px solid var(--line); }
+.dayrow.sel { background:rgba(24,24,27,.06); box-shadow: inset 3px 0 0 var(--ink); }
+.dr-md { font-family:'DM Sans','Inter',sans-serif; font-weight:800; font-size:1.05rem; color:var(--ink); min-width:3.3em; }
+.dr-task { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink); font-size:.86rem; }
+.dr-task.empty { color:var(--faint); }
+.dr-count { font-family:'DM Sans','Inter',sans-serif; font-weight:700; font-size:.82rem; color:var(--mute); }
+
+/* 右カラムの日付見出し・KPTタイトル */
+.dayhead { position:relative; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.dh-md { font-family:'DM Sans','Inter',sans-serif; font-size:2.1rem; font-weight:800; color:var(--ink); line-height:1.1; }
+.dayhead.today .dh-md { background: linear-gradient(transparent 62%, #DDE7DD 62%); }
+.kpt-title { display:flex; align-items:center; gap:8px; font-weight:700; font-size:.82rem; color:var(--ink); margin:2px 0 6px; letter-spacing:.04em; }
+.kpt-title small { color:var(--faint); font-weight:500; }
+.kchip { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:5px; color:#fff; font-size:.72rem; font-weight:800; font-family:'DM Sans',sans-serif; }
+.kc-k { background:#10b981; } .kc-p { background:#ef4444; } .kc-t { background:#3b82f6; }
 
 /* 認証・ユーザーバー */
 .auth-hero { text-align:center; margin: 26px 0 18px; }
@@ -923,7 +964,7 @@ def make_pdf(week_days, week_start, goals, size="A4"):
         text(x + 0.7 + CHIP / 2, ytop + 0.7 + CHIP * 0.78, letter, 5.5, "#ffffff", "c")
         tw = w - CHIP - 2.2
         for j, ln in enumerate(summarize_for_pdf(body, max_lines, cpl(tw, KFS))):
-            tline(x + CHIP + 1.4, ytop + 3.1 + j * KLEAD, ln, tw, KFS, "#09090B")
+            tline(x + CHIP + 1.4, ytop + 3.1 + j * KLEAD, ln, tw, KFS, "#000000")
 
     for i in range(7):
         day = week_days[i]
@@ -978,62 +1019,128 @@ def make_pdf(week_days, week_start, goals, size="A4"):
 # =========================================================
 # 5c. 画面部品
 # =========================================================
-def kpt_block(cat, ds, label, hint):
-    """K/P/Tの1カテゴリ：1行入力欄を最大5つまで、右の＋ボタンで増やす"""
+def kpt_inputs(cat, ds, label, hint):
+    """K/P/Tの1カテゴリ分のタイトル＋1行入力欄（最大5つ）。さらに追加できるなら True を返す"""
     pref, ncount = KPT_CFG[cat]
     n = st.session_state.get(f"{ncount}{ds}", 1)
+    name = {"k": "Keep", "p": "Problem", "t": "Try"}[cat]
+    st.markdown(
+        f'<div class="kpt-title"><span class="kchip kc-{cat}">{label}</span>{name}<small>{hint}</small></div>',
+        unsafe_allow_html=True,
+    )
     for i in range(n):
-        a, b = st.columns([0.86, 0.14], vertical_alignment="center")
-        a.text_input(
+        st.text_input(
             label, key=f"{pref}{ds}_{i}", label_visibility="collapsed",
             placeholder=f"[{label}] {hint}" if i == 0 else f"[{label}] {i + 1}つめ",
         )
-        if i == n - 1 and n < KPT_MAX:
-            b.button(f"＋ {label}", key=f"add{label}_{ds}", on_click=add_kpt, args=(cat, ds), use_container_width=True)
+    return n < KPT_MAX
 
 
-def render_day(d, nxt):
+def select_day(ds):
+    st.session_state.selected_day = ds
+
+
+def month_row(i):
+    a, ar, b = st.columns([1, 0.12, 1.1])
+    a.text_input("goal", key=f"mg_{i}", placeholder=f"{i + 1:02d} 今月の目標", label_visibility="collapsed")
+    ar.markdown("<div style='text-align:center;padding-top:8px;color:#18181B;font-weight:700;'>→</div>", unsafe_allow_html=True)
+    b.text_input("vision", key=f"mv_{i}", placeholder="達成した後どうなりたい？", label_visibility="collapsed")
+
+
+def action_row(i):
+    a, b = st.columns([0.12, 0.88])
+    a.checkbox("done", key=f"bd_{i}", label_visibility="collapsed")
+    b.text_input("action", key=f"ba_{i}", placeholder=f"{i + 1:02d} やること…", label_visibility="collapsed")
+
+
+def render_day_list(week_dates, sel_ds):
+    """左カラム：月〜日の1行サマリー。行全体がクリック領域（透明ボタンを重ねる）"""
+    for d in week_dates:
+        ds = d.isoformat()
+        total, done = day_counts(ds)
+        first = next((str(val(f"tx_{ds}_{k}", "")).strip() for k in range(MAX_TASKS) if str(val(f"tx_{ds}_{k}", "")).strip()), "")
+        cls = ("sel " if ds == sel_ds else "") + ("today" if d == TODAY else "")
+        badge = '<span class="chip today-badge">TODAY</span>' if d == TODAY else ""
+        task_html = f'<span class="dr-task">{esc(first)}</span>' if first else '<span class="dr-task empty">—</span>'
+        with st.container(key=f"dayrow_{ds}"):
+            st.markdown(
+                f'<div class="dayrow {cls}"><span class="dr-md">{md(d)}</span>'
+                f'<span class="chip">{WEEKDAYS[d.weekday()]}</span>{badge}{task_html}'
+                f'<span class="dr-count">{done}/{total}</span></div>',
+                unsafe_allow_html=True,
+            )
+            st.button("この日を開く", key=f"daysel_{ds}", on_click=select_day, args=(ds,))
+
+
+def render_day_detail(d, nxt, week_dates):
+    """右カラム：選択中の日の気分・予定・KPT"""
     ds = d.isoformat()
     total, done = day_counts(ds)
     complete = total > 0 and done == total
     pct = int(done / total * 100) if total else 0
     is_today = d == TODAY
 
-    with st.container(border=True):
-        c1, c2, c3 = st.columns([1.0, 2.3, 2.7], gap="medium")
-        with c1:
-            stamp = '<div class="stamp">できた！</div>' if complete else ""
-            badge = '<span class="chip today-badge">TODAY</span>' if is_today else ""
-            st.markdown(
-                f'<div class="datecell {"today" if is_today else ""}">{stamp}'
-                f'<div class="md">{md(d)}</div>'
-                f'<div class="chips"><span class="chip">{WEEKDAYS[d.weekday()]}</span>{badge}</div>'
-                f'<div class="mini"><i style="width:{pct}%"></i></div>'
-                f'<div class="minilabel">{done} / {total} できた</div></div>',
-                unsafe_allow_html=True,
-            )
-            st.selectbox("気分", MOODS, index=None, placeholder="今日の気分は？", key=f"mood_{ds}", label_visibility="collapsed")
-        with c2:
-            n = st.session_state.get(f"nt_{ds}", 3)
-            for k in range(n):
-                a, b = st.columns([0.1, 0.9])
-                a.checkbox("done", key=f"td_{ds}_{k}", label_visibility="collapsed")
-                b.text_input("task", key=f"tx_{ds}_{k}", placeholder="やること…", label_visibility="collapsed")
-            if n < MAX_TASKS:
-                st.button("＋ 追加", key=f"add_{ds}", on_click=add_task, args=(ds,))
-        with c3:
-            kpt_block("k", ds, "K", "できたこと・うまくいった工夫")
-            kpt_block("p", ds, "P", "課題・時間不足")
-            kpt_block("t", ds, "T", "明日の修正案")
-            if kpt_items("t", ds):
-                st.button("🔁 Tを明日の計画に入れる", key=f"carry_{ds}", on_click=carry_over, args=(ds, nxt.isoformat(), d))
+    h1, h2 = st.columns([1.3, 1], vertical_alignment="center")
+    with h1:
+        stamp = '<div class="stamp">できた！</div>' if complete else ""
+        badge = '<span class="chip today-badge">TODAY</span>' if is_today else ""
+        st.markdown(
+            f'<div class="dayhead {"today" if is_today else ""}">{stamp}'
+            f'<span class="dh-md">{md(d)}</span><span class="chip">{WEEKDAYS[d.weekday()]}</span>{badge}</div>'
+            f'<div class="mini"><i style="width:{pct}%"></i></div>'
+            f'<div class="minilabel">{done} / {total} できた</div>',
+            unsafe_allow_html=True,
+        )
+    with h2:
+        st.selectbox("気分", MOODS, index=None, placeholder="今日の気分は？", key=f"mood_{ds}", label_visibility="collapsed")
 
-    if complete and ds not in st.session_state.celebrated:
-        st.session_state.celebrated.add(ds)
-        st.balloons()
-        st.toast(f"{md(d)} 全部できた！おつかれさま 🎉")
-    elif not complete:
-        st.session_state.celebrated.discard(ds)
+    s1, s2 = st.columns([1.3, 1], vertical_alignment="center")
+    if s1.button("💾 今週の記録を保存する", key="save_week_btn", use_container_width=True):
+        save_week(week_dates)
+    s2.markdown(
+        f'<div class="saved-note">{"最終保存 " + st.session_state.week_saved_at if st.session_state.get("week_saved_at") else "押したときだけ保存されます"}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # ---- 1日の予定計画 ----
+    st.markdown('<div class="ptitle sec-gap">📋 1日の予定計画<small>最大6つ</small></div>', unsafe_allow_html=True)
+    n = st.session_state.get(f"nt_{ds}", 3)
+    for k in range(n):
+        a, b = st.columns([0.1, 0.9])
+        a.checkbox("done", key=f"td_{ds}_{k}", label_visibility="collapsed")
+        b.text_input("task", key=f"tx_{ds}_{k}", placeholder="やること…", label_visibility="collapsed")
+    if n < MAX_TASKS:
+        st.button("＋ 追加", key=f"add_{ds}", on_click=add_task, args=(ds,))
+
+    # ---- KPTの振り返り（上段 K | P、下段 T） ----
+    st.markdown('<div class="ptitle sec-gap">📝 KPTの振り返り<small>項目ごとに最大5つ</small></div>', unsafe_allow_html=True)
+    kc1, kc2 = st.columns(2, gap="small")
+    with kc1:
+        if kpt_inputs("k", ds, "K", "できたこと・うまくいった工夫"):
+            st.button("＋ Kを追加", key=f"addK_{ds}", on_click=add_kpt, args=("k", ds))
+    with kc2:
+        if kpt_inputs("p", ds, "P", "課題・時間不足"):
+            st.button("＋ Pを追加", key=f"addP_{ds}", on_click=add_kpt, args=("p", ds))
+    can_add_t = kpt_inputs("t", ds, "T", "明日の修正案")
+    t1, t2 = st.columns([1, 1.6], gap="small")
+    if can_add_t:
+        t1.button("＋ Tを追加", key=f"addT_{ds}", on_click=add_kpt, args=("t", ds))
+    if kpt_items("t", ds):
+        t2.button("🔁 Tを明日の計画に入れる", key=f"carry_{ds}", on_click=carry_over, args=(ds, nxt.isoformat(), d))
+
+
+def check_celebrations(week_dates):
+    ss = st.session_state
+    for d in week_dates:
+        ds = d.isoformat()
+        total, done = day_counts(ds)
+        if total > 0 and total == done:
+            if ds not in ss.celebrated:
+                ss.celebrated.add(ds)
+                st.balloons()
+                st.toast(f"{md(d)} 全部できた！おつかれさま 🎉")
+        else:
+            ss.celebrated.discard(ds)
 
 
 def peer_card_html(p, i):
@@ -1143,7 +1250,7 @@ with hb2:
     u1.markdown(f'<div class="userbar">👤 {esc(user["nickname"])} さん</div>', unsafe_allow_html=True)
     u2.button("ログアウト", key="logout_btn", on_click=logout, use_container_width=True)
 
-tab_plan, tab_square, tab_pdf = st.tabs(["マイ計画", "みんなの広場", "手帳PDF・印刷"])
+tab_plan, tab_square, tab_pdf = st.tabs(["📅 マイ計画", "👥 みんなの広場", "📄 手帳PDF・印刷"])
 ws = st.session_state.week_start
 week_dates = [ws + timedelta(days=i) for i in range(7)]
 
@@ -1151,97 +1258,72 @@ week_dates = [ws + timedelta(days=i) for i in range(7)]
 # TAB 1: マイ計画
 # =========================================================
 with tab_plan:
-    wt = sum(day_counts(d.isoformat())[0] for d in week_dates)
-    wd = sum(day_counts(d.isoformat())[1] for d in week_dates)
-    wp = int(wd / wt * 100) if wt else 0
-    tt, td_ = day_counts(TODAY.isoformat())
-    if wt == 0:
-        msg = "まずは今日の1つめを決めよう。小さくてOK。"
-    elif wp >= 80:
-        msg = "いいペース！この調子でいこう 🔥"
-    elif wp >= 40:
-        msg = "半分は見えてきた。あと一歩ずつ。"
-    else:
-        msg = "ゆっくりでも、一歩ずつ進んでいこう。"
-    st.markdown(
-        f'<div class="hero"><div style="display:flex;align-items:center;gap:16px;">'
-        f'<div class="ring" style="--p:{wp}"><i>{wp}%</i></div>'
-        f'<div><h3>今週の「できた」 {wd} / {wt}</h3><p>{msg}</p></div></div>'
-        f'<div class="stats"><div class="stat"><b>{td_}/{tt}</b><span>今日のできた</span></div>'
-        f'<div class="stat"><b>{streak()}日</b><span>連続記録</span></div></div></div>',
-        unsafe_allow_html=True,
-    )
+    sel_ds = st.session_state.selected_day
+    sel_d = date.fromisoformat(sel_ds)
+    left, right = st.columns([45, 55], gap="large")
 
-    col_year, col_month, col_bi = st.columns([1.0, 1.35, 1.0], gap="medium")
+    # ================= 左カラム：目標 ＋ 今週の1行スケジュール =================
+    with left:
+        with st.container(key="plan_left"):
+            wt = sum(day_counts(d.isoformat())[0] for d in week_dates)
+            wd = sum(day_counts(d.isoformat())[1] for d in week_dates)
+            wp = int(wd / wt * 100) if wt else 0
+            tt, td_ = day_counts(TODAY.isoformat())
+            if wt == 0:
+                msg = "まずは今日の1つめを決めよう。"
+            elif wp >= 80:
+                msg = "いいペース！この調子で。"
+            elif wp >= 40:
+                msg = "半分は見えてきた。"
+            else:
+                msg = "ゆっくりでも一歩ずつ。"
+            st.markdown(
+                f'<div class="hero hero-mini"><div style="display:flex;align-items:center;gap:14px;">'
+                f'<div class="ring" style="--p:{wp}"><i>{wp}%</i></div>'
+                f'<div><h3>今週の「できた」 {wd} / {wt}</h3><p>{msg}</p></div></div>'
+                f'<div class="stats"><div class="stat"><b>{td_}/{tt}</b><span>今日</span></div>'
+                f'<div class="stat"><b>{streak()}日</b><span>連続記録</span></div></div></div>',
+                unsafe_allow_html=True,
+            )
 
-    with col_year:
-        with st.container(border=True):
-            st.markdown('<div class="ptitle">年間目標<small>5つまで</small></div>', unsafe_allow_html=True)
-            for i in range(5):
-                a, b = st.columns([0.14, 0.86])
-                a.markdown(f"<div style='padding-top:8px;color:#71717A;font-weight:700;font-family:DM Sans,sans-serif;'>0{i + 1}</div>", unsafe_allow_html=True)
-                b.text_input("year", key=f"yg_{i}", placeholder="今年の大きな目標…", label_visibility="collapsed")
-
-    with col_month:
-        with st.container(border=True):
-            st.markdown('<div class="ptitle">今月の目標 ＆ 達成後の姿<small>10個まで</small></div>', unsafe_allow_html=True)
-
-            def month_row(i):
-                a, ar, b = st.columns([1, 0.12, 1.1])
-                a.text_input("goal", key=f"mg_{i}", placeholder=f"{i + 1:02d} 今月の目標", label_visibility="collapsed")
-                ar.markdown("<div style='text-align:center;padding-top:8px;color:#18181B;font-weight:700;'>→</div>", unsafe_allow_html=True)
-                b.text_input("vision", key=f"mv_{i}", placeholder="達成した後どうなりたい？", label_visibility="collapsed")
-
-            for i in range(5):
-                month_row(i)
-            with st.expander("＋ 06〜10 の枠を開く"):
-                for i in range(5, 10):
+            with st.expander("🎯 年間目標"):
+                for i in range(5):
+                    a, b = st.columns([0.14, 0.86])
+                    a.markdown(f"<div style='padding-top:8px;color:#71717A;font-weight:700;font-family:DM Sans,sans-serif;'>0{i + 1}</div>", unsafe_allow_html=True)
+                    b.text_input("year", key=f"yg_{i}", placeholder="今年の大きな目標…", label_visibility="collapsed")
+            with st.expander("🌱 今月の目標 ＆ 達成後の姿"):
+                for i in range(10):
                     month_row(i)
-
-    with col_bi:
-        with st.container(border=True):
-            st.markdown('<div class="ptitle">直近2週間のアクション<small>15個まで</small></div>', unsafe_allow_html=True)
-
-            def action_row(i):
-                a, b = st.columns([0.12, 0.88])
-                a.checkbox("done", key=f"bd_{i}", label_visibility="collapsed")
-                b.text_input("action", key=f"ba_{i}", placeholder=f"{i + 1:02d} やること…", label_visibility="collapsed")
-
-            for i in range(5):
-                action_row(i)
-            with st.expander("＋ 06〜15 の枠を開く"):
-                for i in range(5, 15):
+            with st.expander("⚡ 直近2週間のアクション"):
+                for i in range(15):
                     action_row(i)
 
-    # ---- 目標の保存 ----
-    gs1, gs2 = st.columns([1.2, 3], vertical_alignment="center")
-    if gs1.button("💾 目標を保存する", key="save_goals_btn", use_container_width=True):
-        save_goals()
-    gs2.markdown(
-        f'<div class="saved-note">{"最終保存 " + st.session_state.goals_saved_at if st.session_state.get("goals_saved_at") else "保存ボタンを押すとスプレッドシートに記録されます"}</div>',
-        unsafe_allow_html=True,
-    )
+            gs1, gs2 = st.columns([1.2, 1], vertical_alignment="center")
+            if gs1.button("💾 目標を保存する", key="save_goals_btn", use_container_width=True):
+                save_goals()
+            gs2.markdown(
+                f'<div class="saved-note">{"最終保存 " + st.session_state.goals_saved_at if st.session_state.get("goals_saved_at") else "押したときだけ保存されます"}</div>',
+                unsafe_allow_html=True,
+            )
 
-    # ---- 週ナビ ＋ 今週の記録の保存 ----
-    st.markdown("&nbsp;", unsafe_allow_html=True)
-    n1, n2, n3, n4, n5 = st.columns([1, 1, 1, 2.2, 2.2], vertical_alignment="center")
-    n1.button("◀ 前の週", on_click=shift_week, args=(-7,), use_container_width=True)
-    n2.button("今週", on_click=this_week, use_container_width=True)
-    n3.button("次の週 ▶", on_click=shift_week, args=(7,), use_container_width=True)
-    n4.markdown(
-        f"<div style='color:#71717A;font-weight:600;font-family:DM Sans,Inter,sans-serif;'>{ws.year}/{md(ws)} 〜 {md(ws + timedelta(days=6))}"
-        f"<span class='saved-note'>　{'最終保存 ' + st.session_state.week_saved_at if st.session_state.get('week_saved_at') else ''}</span></div>",
-        unsafe_allow_html=True,
-    )
-    if n5.button("💾 今週の記録を保存する", key="save_week_btn", use_container_width=True):
-        save_week(week_dates)
+            st.markdown('<div class="ptitle sec-gap">今週のスケジュール<small>日をタップで右に表示</small></div>', unsafe_allow_html=True)
+            with st.container(key="weeknav"):
+                n1, n2, n3 = st.columns(3)
+                n1.button("◀ 前の週", on_click=shift_week, args=(-7,), use_container_width=True)
+                n2.button("今週", on_click=this_week, use_container_width=True)
+                n3.button("次の週 ▶", on_click=shift_week, args=(7,), use_container_width=True)
+            st.markdown(
+                f"<div class='weeklabel'>{ws.year}/{md(ws)} 〜 {md(ws + timedelta(days=6))}</div>",
+                unsafe_allow_html=True,
+            )
+            render_day_list(week_dates, sel_ds)
 
-    st.markdown(
-        '<div class="weekbar"><div>日付</div><div>1日の予定計画</div><div>1日ごとのKPT振り返り</div></div>',
-        unsafe_allow_html=True,
-    )
-    for i, d in enumerate(week_dates):
-        render_day(d, d + timedelta(days=1))
+    # ================= 右カラム：選択中の日の詳細 ＆ 横並びKPT =================
+    with right:
+        with st.container(key="plan_right"):
+            render_day_detail(sel_d, sel_d + timedelta(days=1), week_dates)
+
+    check_celebrations(week_dates)
 
 # =========================================================
 # TAB 2: みんなの広場
