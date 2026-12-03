@@ -1,7 +1,11 @@
+import hashlib
 import html
+import json
+import re
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 
+import requests
 import streamlit as st
 
 # =========================================================
@@ -20,6 +24,12 @@ WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"]
 MOODS = ["🔥 集中モード", "😊 充実！", "😴 眠い...", "🤔 もやもや", "🌈 のんびり"]
 MAX_TASKS = 6
 REACTS = [("👏", "すごい！"), ("🔥", "燃えてる！"), ("🙌", "わかる！")]
+AVATARS = ["🦊", "🐼", "🐯", "🐸", "🐧", "🐻", "🦉", "🐶"]
+TAPES = [
+    "rgba(74,222,128,.55)", "rgba(244,114,182,.55)", "rgba(251,191,36,.55)",
+    "rgba(129,140,248,.55)", "rgba(56,189,248,.55)",
+]
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 # ウィジェットのキー接頭辞（週を切り替えても入力が消えないよう保持する）
 KEEP_PREFIXES = ("yg_", "mg_", "mv_", "ba_", "bd_", "mood_", "td_", "tx_", "kk_", "pp_", "tt_", "nt_")
@@ -42,13 +52,154 @@ def val(key, default=""):
     return default if v is None else v
 
 
+def to_bool(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v != 0
+    return str(v).strip().lower() in ("true", "1", "yes", "y", "済", "✓")
+
+
+def to_int(v, default=0):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
+
+
 # =========================================================
-# 1. 初期データ
+# 1. セッション初期値
 # =========================================================
-def seed():
+_ss = st.session_state
+_ss.setdefault("user", None)  # {"email", "nickname", "hash"}
+_ss.setdefault("week_start", monday_of(TODAY))
+_ss.setdefault("celebrated", set())
+_ss.setdefault("peer_posts", [])
+_ss.setdefault("store", {})
+_ss.setdefault("saved_dates", set())
+_ss.setdefault("pdf_bytes", None)
+
+# 週を切り替えると、画面に出ないウィジェットの値が消える仕様への対策
+for _k, _v in _ss.store.items():
+    if _k not in _ss:
+        _ss[_k] = _v
+
+
+# =========================================================
+# 2. GAS API 通信
+# =========================================================
+def call_gas(action, payload):
+    """GASウェブアプリへPOSTし、返却JSON(dict)を返す。失敗時は {"ok": False, "error": ...}"""
+    try:
+        url = st.secrets["gas_url"]
+    except Exception:
+        return {"ok": False, "error": "Secrets に gas_url が設定されていません。"}
+    try:
+        r = requests.post(url, json={"action": action, "payload": payload}, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+    except requests.exceptions.Timeout:
+        return {"ok": False, "error": "通信がタイムアウトしました。もう一度試してください。"}
+    except ValueError:
+        return {"ok": False, "error": "GASの応答がJSONではありません。ウェブアプリのアクセス権限（全員）を確認してください。"}
+    except Exception as e:
+        return {"ok": False, "error": f"通信に失敗しました: {e}"}
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "GASの応答形式が想定と違います。"}
+    return data
+
+
+def err_text(res):
+    return str(res.get("error") or res.get("message") or "不明なエラーが発生しました。")
+
+
+def hash_pw(pw):
+    return hashlib.sha256(pw.encode("utf-8")).hexdigest()
+
+
+# =========================================================
+# 3. GAS応答 → セッション反映
+# =========================================================
+def parse_date(v):
+    s = str(v or "").strip()
+    if not s:
+        return None
+    try:
+        if "T" in s:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo:
+                dt = dt.astimezone(JST)
+            return dt.date()
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        m = re.match(r"(\d{4})/(\d{1,2})/(\d{1,2})", s)
+        if m:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return None
+
+
+def parse_tasks(v):
+    if isinstance(v, str):
+        try:
+            v = json.loads(v) if v.strip() else []
+        except ValueError:
+            v = []
+    out = []
+    if isinstance(v, list):
+        for t in v:
+            if isinstance(t, dict):
+                out.append({"text": str(t.get("text", "")), "done": to_bool(t.get("done", False))})
+    return out
+
+
+def parse_reacts(r):
+    rc = {e: 0 for e, _ in REACTS}
+    src = r.get("reacts") or r.get("reactions")
+    if isinstance(src, str):
+        try:
+            src = json.loads(src)
+        except ValueError:
+            src = None
+    if isinstance(src, dict):
+        for e in rc:
+            rc[e] = to_int(src.get(e, 0))
+    aliases = {"👏": ("clap", "react_clap", "👏"), "🔥": ("fire", "react_fire", "🔥"), "🙌": ("hands", "react_hands", "🙌")}
+    for e, keys in aliases.items():
+        for k in keys:
+            if k in r:
+                rc[e] = to_int(r[k])
+    return rc
+
+
+def parse_square(rows, my_email):
+    posts = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        name = str(r.get("nickname") or "ななし")
+        pid = str(r.get("post_id") or f"{name}_{r.get('date_str', '')}")
+        mine = str(r.get("email", "")).strip().lower() == my_email
+        h = sum(ord(ch) for ch in name)
+        posts[pid] = {
+            "post_id": pid,
+            "name": name,
+            "avatar": "🧑‍🎓" if mine else AVATARS[h % len(AVATARS)],
+            "date": str(r.get("date_str", "")),
+            "mood": str(r.get("mood", "")),
+            "tasks": parse_tasks(r.get("tasks_json")),
+            "k": str(r.get("k", "") or ""),
+            "p": str(r.get("p", "") or ""),
+            "t": str(r.get("t", "") or ""),
+            "reacts": parse_reacts(r),
+            "tape": TAPES[h % len(TAPES)],
+            "mine": mine,
+        }
+    return list(posts.values())[::-1]  # 新しい投稿を上に
+
+
+def apply_sample():
+    """初回ログイン用のサンプルデータ"""
     ss = st.session_state
-    if ss.get("seeded"):
-        return
     for i, v in enumerate(["第一志望校合格！", "模試でA判定をとる！", "毎日自習の習慣化", "", ""]):
         ss[f"yg_{i}"] = v
     for i, (g, v) in enumerate([
@@ -76,36 +227,71 @@ def seed():
         ss[f"tx_{t0}_{k}"] = t
         ss[f"td_{t0}_{k}"] = False
 
-    ss.week_start = monday_of(TODAY)
+
+def load_user_data(res, email, nickname, pw_hash):
+    """login 成功時の応答をセッションへ展開する"""
+    ss = st.session_state
+    for k in list(ss.keys()):
+        if isinstance(k, str) and k.startswith(KEEP_PREFIXES):
+            del ss[k]
+    ss.store = {}
+    ss.saved_dates = set()
+    ss.pdf_bytes = None
+
+    goals = res.get("goals") or []
+    logs = res.get("logs") or []
+    if not goals and not logs:
+        apply_sample()
+    else:
+        for r in goals:
+            if not isinstance(r, dict):
+                continue
+            cat, idx = str(r.get("category", "")), to_int(r.get("idx"), -1)
+            t1, t2 = str(r.get("text1", "") or ""), str(r.get("text2", "") or "")
+            if cat == "year" and 0 <= idx < 5:
+                ss[f"yg_{idx}"] = t1
+            elif cat == "month" and 0 <= idx < 10:
+                ss[f"mg_{idx}"] = t1
+                ss[f"mv_{idx}"] = t2
+            elif cat == "action" and 0 <= idx < 15:
+                ss[f"ba_{idx}"] = t1
+                ss[f"bd_{idx}"] = to_bool(r.get("done", False))
+        for r in logs:
+            if not isinstance(r, dict):
+                continue
+            d = parse_date(r.get("date"))
+            if d is None:
+                continue
+            ds = d.isoformat()
+            ss.saved_dates.add(ds)
+            mood = str(r.get("mood", "") or "")
+            if mood in MOODS:
+                ss[f"mood_{ds}"] = mood
+            tasks = parse_tasks(r.get("tasks_json"))[:MAX_TASKS]
+            for k, t in enumerate(tasks):
+                ss[f"tx_{ds}_{k}"] = t["text"]
+                ss[f"td_{ds}_{k}"] = t["done"]
+            ss[f"nt_{ds}"] = max(3, len(tasks))
+            ss[f"kk_{ds}"] = str(r.get("k", "") or "")
+            ss[f"pp_{ds}"] = str(r.get("p", "") or "")
+            ss[f"tt_{ds}"] = str(r.get("t", "") or "")
+
+    # 読み込み時点で完了済みの日は、風船を飛ばさない
     ss.celebrated = set()
-    ss.peer_posts = [
-        {"name": "ゆうと (Yuto)", "avatar": "👦🏻", "date": "12/2 (水)", "mood": "🔥 集中モード",
-         "tasks": [{"text": "数学IIA 5問", "done": True}, {"text": "英単語 100個", "done": True}, {"text": "現代文", "done": False}],
-         "k": "朝の30分で英単語完璧にできた！", "p": "数学の応用問題に時間かかりすぎた", "t": "明日はタイマーで20分測ってやる！",
-         "reacts": {"👏": 8, "🔥": 15, "🙌": 5}, "tape": "rgba(74,222,128,.55)", "mine": False},
-        {"name": "さくら (Sakura)", "avatar": "👧🏻", "date": "12/2 (水)", "mood": "😊 充実！",
-         "tasks": [{"text": "英文法 1章", "done": True}, {"text": "世界史 2ページ", "done": True}, {"text": "物理 演習", "done": True}],
-         "k": "世界史の暗記がめっちゃ進んだ！", "p": "夜にスマホ触って30分ロスした", "t": "勉強中はスマホを別の部屋に置く！",
-         "reacts": {"👏": 12, "🔥": 8, "🙌": 4}, "tape": "rgba(244,114,182,.55)", "mine": False},
-        {"name": "けんた (Kenta)", "avatar": "🧑🏻", "date": "12/2 (水)", "mood": "😴 眠い...",
-         "tasks": [{"text": "数学IIA 5問", "done": True}, {"text": "現代文", "done": False}],
-         "k": "朝起きて机に向かうことはできた", "p": "睡眠不足で集中力が続かなかった", "t": "今日は23時に寝て明日リベンジする！",
-         "reacts": {"👏": 10, "🔥": 4, "🙌": 7}, "tape": "rgba(251,191,36,.55)", "mine": False},
-    ]
-    ss.seeded = True
+    for k in list(ss.keys()):
+        if isinstance(k, str) and k.startswith("tx_"):
+            ds = k.split("_")[1]
+            total, done = day_counts(ds)
+            if total > 0 and total == done:
+                ss.celebrated.add(ds)
 
-
-seed()
-
-# 週を切り替えると、画面に出ないウィジェットの値が消える仕様への対策
-_store = st.session_state.setdefault("store", {})
-for _k, _v in _store.items():
-    if _k not in st.session_state:
-        st.session_state[_k] = _v
+    ss.peer_posts = parse_square(res.get("square"), email)
+    ss.week_start = monday_of(TODAY)
+    ss.user = {"email": email, "nickname": nickname, "hash": pw_hash}
 
 
 # =========================================================
-# 2. データ集計・コールバック
+# 4. データ集計・コールバック
 # =========================================================
 def day_counts(ds):
     total = done = 0
@@ -171,26 +357,119 @@ def collect_day(d):
     }
 
 
-def share_today(name):
+def goals_rows():
+    rows = []
+    for i in range(5):
+        rows.append({"category": "year", "idx": i, "text1": str(val(f"yg_{i}", "")), "text2": "", "done": False})
+    for i in range(10):
+        rows.append({"category": "month", "idx": i, "text1": str(val(f"mg_{i}", "")),
+                     "text2": str(val(f"mv_{i}", "")), "done": False})
+    for i in range(15):
+        rows.append({"category": "action", "idx": i, "text1": str(val(f"ba_{i}", "")), "text2": "",
+                     "done": bool(val(f"bd_{i}", False))})
+    return rows
+
+
+def week_log_rows(week_dates):
+    rows = []
+    for d in week_dates:
+        day = collect_day(d)
+        has_content = bool(day["tasks"] or day["mood"] or day["k"] or day["p"] or day["t"])
+        if not has_content and d.isoformat() not in st.session_state.saved_dates:
+            continue  # 空の日は、過去に保存済みでない限り送らない
+        rows.append({
+            "date": d.isoformat(),
+            "mood": day["mood"],
+            "tasks_json": json.dumps(day["tasks"], ensure_ascii=False),
+            "k": day["k"], "p": day["p"], "t": day["t"],
+        })
+    return rows
+
+
+def now_label():
+    return datetime.now(JST).strftime("%H:%M")
+
+
+def save_goals():
+    email = st.session_state.user["email"]
+    with st.spinner("目標を保存中…"):
+        res = call_gas("save_goals", {"email": email, "rows": goals_rows()})
+    if res.get("ok"):
+        st.session_state.goals_saved_at = now_label()
+        st.toast("目標を保存しました 💾")
+    else:
+        st.error(f"保存に失敗しました：{err_text(res)}")
+
+
+def save_week(week_dates):
+    email = st.session_state.user["email"]
+    rows = week_log_rows(week_dates)
+    if not rows:
+        st.toast("保存する記録がまだありません")
+        return
+    with st.spinner("今週の記録を保存中…"):
+        res = call_gas("save_logs", {"email": email, "rows": rows})
+    if res.get("ok"):
+        st.session_state.saved_dates.update(r["date"] for r in rows)
+        st.session_state.week_saved_at = now_label()
+        st.toast("今週の記録を保存しました 💾")
+    else:
+        st.error(f"保存に失敗しました：{err_text(res)}")
+
+
+def share_today():
+    ss = st.session_state
+    u = ss.user
     day = collect_day(TODAY)
-    d = TODAY
+    if not day["tasks"] and not (day["k"] or day["p"] or day["t"]):
+        st.toast("今日の計画かKPTを入力してからシェアしてね")
+        return
+    pid = f"{hashlib.sha256(u['email'].encode('utf-8')).hexdigest()[:10]}_{TODAY.isoformat()}"
+    date_str = f"{TODAY.month}/{TODAY.day} ({WEEKDAYS[TODAY.weekday()]})"
+    mood = day["mood"] or "🙂 ふつう"
+    res = call_gas("share_square", {
+        "post_id": pid, "email": u["email"], "nickname": u["nickname"], "date_str": date_str, "mood": mood,
+        "tasks_json": json.dumps(day["tasks"], ensure_ascii=False), "k": day["k"], "p": day["p"], "t": day["t"],
+    })
+    if not res.get("ok"):
+        st.toast(f"シェアに失敗しました：{err_text(res)}")
+        return
+    old = next((p for p in ss.peer_posts if p["post_id"] == pid), None)
     post = {
-        "name": name or "あなた", "avatar": "🧑‍🎓",
-        "date": f"{d.month}/{d.day} ({WEEKDAYS[d.weekday()]})",
-        "mood": day["mood"] or "🙂 ふつう",
+        "post_id": pid, "name": u["nickname"], "avatar": "🧑‍🎓", "date": date_str, "mood": mood,
         "tasks": day["tasks"], "k": day["k"], "p": day["p"], "t": day["t"],
-        "reacts": {"👏": 0, "🔥": 0, "🙌": 0}, "tape": "rgba(56,189,248,.55)", "mine": True,
+        "reacts": old["reacts"] if old else {e: 0 for e, _ in REACTS},
+        "tape": "rgba(56,189,248,.55)", "mine": True,
     }
-    st.session_state.peer_posts = [post] + [p for p in st.session_state.peer_posts if not p["mine"]]
+    ss.peer_posts = [post] + [p for p in ss.peer_posts if p["post_id"] != pid]
     st.toast("広場にシェアしました 🎉")
 
 
 def react(idx, emoji):
-    st.session_state.peer_posts[idx]["reacts"][emoji] += 1
+    p = st.session_state.peer_posts[idx]
+    res = call_gas("react_square", {"post_id": p["post_id"], "emoji": emoji})
+    if res.get("ok"):
+        p["reacts"][emoji] += 1
+    else:
+        st.toast(f"リアクションに失敗しました：{err_text(res)}")
+
+
+def refresh_square():
+    u = st.session_state.user
+    res = call_gas("login", {"email": u["email"], "password_hash": u["hash"]})
+    if res.get("ok"):
+        st.session_state.peer_posts = parse_square(res.get("square"), u["email"])
+        st.toast("広場を更新しました 🔄")
+    else:
+        st.toast(f"更新に失敗しました：{err_text(res)}")
+
+
+def logout():
+    st.session_state.clear()
 
 
 # =========================================================
-# 3. CSS（シックなダーク × 手帳の遊び心）
+# 5a. CSS（シックなダーク × 手帳の遊び心）
 # =========================================================
 st.markdown("""
 <style>
@@ -301,12 +580,20 @@ div[class*="st-key-tt_"] input { border-color:#3b82f6 !important; background:rgb
 .share-note { color:#94a3b8; font-size:.85rem; }
 @media (max-width: 800px) { .peer-body, .weekbar { grid-template-columns: 1fr; } }
 @media (prefers-reduced-motion: reduce) { .brand .dot, .stamp { animation: none; } .peer, .stButton > button { transition:none; } }
+
+/* 認証・ユーザーバー */
+.auth-hero { text-align:center; margin: 26px 0 18px; }
+.auth-hero h2 { font-size:1.6rem; font-weight:900; color:#fff; margin:0 0 6px; }
+.auth-hero p { color:#94a3b8; margin:0; }
+[data-testid="stForm"] { border:1px solid #2a3447; border-radius:14px; background:#181e2a; padding:18px; }
+.userbar { color:#cbd5e1; font-weight:700; text-align:right; font-size:.92rem; }
+.saved-note { color:#64748b; font-size:.8rem; }
 </style>
 """, unsafe_allow_html=True)
 
 
 # =========================================================
-# 4. PDF 生成
+# 5b. PDF 生成
 # =========================================================
 def make_pdf(week_days, week_start, goals, size="A4"):
     from reportlab.lib.colors import HexColor
@@ -482,7 +769,7 @@ def make_pdf(week_days, week_start, goals, size="A4"):
 
 
 # =========================================================
-# 5. 画面描画
+# 5c. 画面部品
 # =========================================================
 def render_day(d, nxt):
     ds = d.isoformat()
@@ -550,12 +837,89 @@ def peer_card_html(p, i):
     )
 
 
-# ---- ヘッダー ----
-st.markdown(
+# =========================================================
+# 6. ログイン / 新規登録画面
+# =========================================================
+def auth_screen():
+    st.markdown(
+        '<div class="brand"><span class="dot"></span><span class="name">DEKICCHA</span>'
+        '<span class="brand-sub sub">学習計画・KPT プラットフォーム</span></div>',
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<div class="auth-hero"><h2>おかえり、今日もいっちょやってみよう 📘</h2>'
+        '<p>決めるのは自分。シートは、計画をつくる『ものさし』です。</p></div>',
+        unsafe_allow_html=True,
+    )
+    _, mid, _ = st.columns([1, 1.5, 1])
+    with mid:
+        t_login, t_reg = st.tabs(["🔑 ログイン", "✨ 新規登録"])
+
+        with t_login:
+            with st.form("login_form"):
+                email = st.text_input("メールアドレス", key="li_email", placeholder="you@example.com")
+                pw = st.text_input("パスワード", type="password", key="li_pw")
+                submitted = st.form_submit_button("ログイン", use_container_width=True)
+            if submitted:
+                email = email.strip().lower()
+                if not EMAIL_RE.match(email) or not pw:
+                    st.error("メールアドレスとパスワードを入力してください。")
+                else:
+                    pw_hash = hash_pw(pw)
+                    with st.spinner("ログイン中…"):
+                        res = call_gas("login", {"email": email, "password_hash": pw_hash})
+                    if res.get("ok"):
+                        load_user_data(res, email, str(res.get("nickname") or "ななし"), pw_hash)
+                        st.rerun()
+                    else:
+                        st.error(err_text(res))
+
+        with t_reg:
+            with st.form("register_form"):
+                r_email = st.text_input("メールアドレス", key="rg_email", placeholder="you@example.com")
+                r_nick = st.text_input("ニックネーム（広場に表示されます）", key="rg_nick", max_chars=20)
+                r_pw = st.text_input("パスワード（8文字以上）", type="password", key="rg_pw")
+                r_pw2 = st.text_input("パスワード（確認）", type="password", key="rg_pw2")
+                reg_submitted = st.form_submit_button("登録する", use_container_width=True)
+            if reg_submitted:
+                r_email = r_email.strip().lower()
+                r_nick = r_nick.strip()
+                if not EMAIL_RE.match(r_email):
+                    st.error("メールアドレスの形式が正しくありません。")
+                elif not r_nick:
+                    st.error("ニックネームを入力してください。")
+                elif len(r_pw) < 8:
+                    st.error("パスワードは8文字以上にしてください。")
+                elif r_pw != r_pw2:
+                    st.error("確認用パスワードが一致しません。")
+                else:
+                    with st.spinner("登録中…"):
+                        res = call_gas("register", {"email": r_email, "password_hash": hash_pw(r_pw), "nickname": r_nick})
+                    if res.get("ok"):
+                        st.success("登録できました！「ログイン」タブからログインしてね 🎉")
+                    else:
+                        st.error(err_text(res))
+
+
+if not st.session_state.user:
+    auth_screen()
+    st.stop()
+
+user = st.session_state.user
+
+# =========================================================
+# 7. メイン画面
+# =========================================================
+hb1, hb2 = st.columns([5, 2], vertical_alignment="center")
+hb1.markdown(
     '<div class="brand"><span class="dot"></span><span class="name">DEKICCHA</span>'
-    '<span class="brand-sub sub">決めるのは自分。シートは、計画をつくる『ものさし』です。</span></div>',
+    '<span class="brand-sub sub">学習計画・KPT プラットフォーム</span></div>',
     unsafe_allow_html=True,
 )
+with hb2:
+    u1, u2 = st.columns([1.5, 1], vertical_alignment="center")
+    u1.markdown(f'<div class="userbar">👤 {esc(user["nickname"])} さん</div>', unsafe_allow_html=True)
+    u2.button("ログアウト", key="logout_btn", on_click=logout, use_container_width=True)
 
 tab_plan, tab_square, tab_pdf = st.tabs(["📅 マイ計画", "👥 みんなの広場", "📄 手帳PDF・印刷"])
 ws = st.session_state.week_start
@@ -627,16 +991,28 @@ with tab_plan:
                 for i in range(5, 15):
                     action_row(i)
 
-    # ---- 週ナビ ----
+    # ---- 目標の保存 ----
+    gs1, gs2 = st.columns([1.2, 3], vertical_alignment="center")
+    if gs1.button("💾 目標を保存する", key="save_goals_btn", use_container_width=True):
+        save_goals()
+    gs2.markdown(
+        f'<div class="saved-note">{"最終保存 " + st.session_state.goals_saved_at if st.session_state.get("goals_saved_at") else "保存ボタンを押すとスプレッドシートに記録されます"}</div>',
+        unsafe_allow_html=True,
+    )
+
+    # ---- 週ナビ ＋ 今週の記録の保存 ----
     st.markdown("&nbsp;", unsafe_allow_html=True)
-    n1, n2, n3, n4 = st.columns([1, 1, 1, 4])
+    n1, n2, n3, n4, n5 = st.columns([1, 1, 1, 2.2, 2.2], vertical_alignment="center")
     n1.button("◀ 前の週", on_click=shift_week, args=(-7,), use_container_width=True)
     n2.button("今週", on_click=this_week, use_container_width=True)
     n3.button("次の週 ▶", on_click=shift_week, args=(7,), use_container_width=True)
     n4.markdown(
-        f"<div style='padding-top:6px;color:#94a3b8;font-weight:700;'>{ws.year}/{md(ws)} 〜 {md(ws + timedelta(days=6))}</div>",
+        f"<div style='color:#94a3b8;font-weight:700;'>{ws.year}/{md(ws)} 〜 {md(ws + timedelta(days=6))}"
+        f"<span class='saved-note'>　{'最終保存 ' + st.session_state.week_saved_at if st.session_state.get('week_saved_at') else ''}</span></div>",
         unsafe_allow_html=True,
     )
+    if n5.button("💾 今週の記録を保存する", key="save_week_btn", use_container_width=True):
+        save_week(week_dates)
 
     st.markdown(
         '<div class="weekbar"><div>日付</div><div>📋 1日の予定計画</div><div>📝 1日ごとのKPT振り返り</div></div>',
@@ -653,12 +1029,13 @@ with tab_square:
         '<div class="sq-head">みんなの今日のKPTをのぞいてみよう。リアクションで「いいね」を送れます。</div>',
         unsafe_allow_html=True,
     )
-    s1, s2 = st.columns([1, 1])
-    my_name = s1.text_input("ニックネーム", value="あなた", key="my_name")
-    s2.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
-    s2.button("📮 今日の記録を広場にシェアする", on_click=share_today, args=(my_name,))
+    s1, s2, _ = st.columns([1.6, 1, 2])
+    s1.button("📮 今日の記録を広場にシェアする", on_click=share_today, use_container_width=True)
+    s2.button("🔄 広場を更新", on_click=refresh_square, use_container_width=True)
 
     posts = st.session_state.peer_posts
+    if not posts:
+        st.info("まだ投稿がありません。最初のシェアをしてみよう ✨")
     for row in range(0, len(posts), 2):
         cols = st.columns(2, gap="large")
         for j in range(2):
