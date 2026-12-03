@@ -24,7 +24,7 @@ WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"]
 MOODS = ["🔥 集中モード", "😊 充実！", "😴 眠い...", "🤔 もやもや", "🌈 のんびり"]
 MAX_TASKS = 6
 KPT_MAX = 5
-APP_VERSION = "2026-12-03 journal-v4"
+APP_VERSION = "2026-12-03 journal-v5"
 # カテゴリ → (入力欄キー接頭辞, 項目数キー接頭辞)
 KPT_CFG = {"k": ("kk_", "nk_"), "p": ("pp_", "np_"), "t": ("tt_", "ntt_")}
 REACTS = [("👏", "すごい！"), ("🔥", "燃えてる！"), ("🙌", "わかる！")]
@@ -706,7 +706,53 @@ div[class*="st-key-addK_"] button, div[class*="st-key-addP_"] button, div[class*
 # =========================================================
 # 5b. PDF 生成
 # =========================================================
+def _char_weight(ch):
+    """折り返し計算用の文字幅（全角=1.0、半角英数=0.6）"""
+    o = ord(ch)
+    return 0.6 if (o < 0x80 or 0xFF61 <= o <= 0xFF9F) else 1.0
+
+
+def summarize_for_pdf(text, max_lines, max_chars_per_line, bullet=True, sep=" / "):
+    """PDF描画専用の整形。画面上の入力データは変更しない。
+
+    - 複数項目（改行・「・」箇条書き）は「・A / ・B」のように1つにつなげる
+    - max_chars_per_line（全角換算）で折り返し、max_lines を超えたら末尾を「…」で切る
+    - 返り値は描画する行のリスト（空入力なら []）
+    """
+    items = []
+    for ln in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        ln = re.sub(r"^[\s・•●○▪\-－*＊]+", "", ln).strip()
+        if ln:
+            items.append(ln)
+    if not items or max_lines <= 0 or max_chars_per_line <= 0:
+        return []
+    joined = sep.join((("・" + it) if bullet else it) for it in items)
+
+    lines, cur, w = [], "", 0.0
+    for ch in joined:
+        cw = _char_weight(ch)
+        if cur and w + cw > max_chars_per_line:
+            lines.append(cur.rstrip())
+            cur, w = "", 0.0
+            if ch == " ":
+                continue
+        cur += ch
+        w += cw
+    if cur.strip():
+        lines.append(cur.rstrip())
+
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = lines[-1].rstrip(" /")
+        while last and sum(_char_weight(c) for c in last) + 1.0 > max_chars_per_line:
+            last = last[:-1]
+        lines[-1] = last.rstrip(" /") + "…"
+    return lines
+
+
 def make_pdf(week_days, week_start, goals, size="A4"):
+    """見開き1ページ（A4/B5 横）。すべての枠の座標・高さは固定値。
+    設計は A4横(297×210mm)の座標系で行い、B5は等倍縮小（余白は中央寄せ）する。"""
     from reportlab.lib.colors import HexColor
     from reportlab.lib.pagesizes import A4, B5, landscape
     from reportlab.lib.units import mm
@@ -720,28 +766,46 @@ def make_pdf(week_days, week_start, goals, size="A4"):
     except KeyError:
         pdfmetrics.registerFont(UnicodeCIDFont(FONT))
 
+    INK, MUTE, LINE = "#18181B", "#71717A", "#CBD5E1"
+
     def clean(s):
         return "".join(ch for ch in str(s) if ord(ch) < 0x10000 and not (0x2600 <= ord(ch) <= 0x27BF) and ord(ch) != 0xFE0F)
 
-    def wrap(s, width_pt, fsize):
-        lines = []
-        for para_line in clean(nl(s)).split("\n"):
-            if not para_line.strip():
-                continue
-            cur = ""
-            for ch in para_line:
-                if pdfmetrics.stringWidth(cur + ch, FONT, fsize) > width_pt:
-                    lines.append(cur)
-                    cur = ch
-                else:
-                    cur += ch
-            if cur:
-                lines.append(cur)
-        return lines
+    def swidth(s, fsize):
+        return pdfmetrics.stringWidth(s, FONT, fsize)
+
+    def fit_line(s, wmm, fsize):
+        """最終ガード：幅(mm)を超える場合は末尾を「…」で切る"""
+        s = clean(s)
+        wpt = wmm * mm
+        if swidth(s, fsize) <= wpt:
+            return s
+        while s and swidth(s + "…", fsize) > wpt:
+            s = s[:-1]
+        return s + "…"
+
+    def cpl(wmm, fsize):
+        """幅(mm)・フォントサイズ(pt)から、全角換算の1行あたり文字数"""
+        return max(1, int(wmm * mm / fsize))
+
+    # ---------- 固定レイアウト（mm） ----------
+    W0, H0 = 297.0, 210.0
+    CENTER = W0 / 2
+    # 左ページ
+    LX, LW = 10.0, 132.0
+    S1_T, S1_Y0, S1_P = 22.5, 25.5, 6.2      # 年間目標 5行
+    S2_T, S2_Y0, S2_P = 63.0, 65.5, 6.8      # 今月の目標 10行
+    S3_T, S3_Y0, S3_P = 139.5, 142.0, 6.6    # アクション 2列×8行（15個表示）
+    # 右ページ
+    RX, RW = 155.0, 132.0
+    HEAD_Y, HEAD_H = 19.0, 6.0
+    ROW_Y0, ROW_P, ROW_H = 26.5, 24.5, 23.7  # 7日分 → 最下端 197.2mm
+    DW, TW = 18.0, 44.0
+    KW = RW - DW - TW                         # KPT領域の幅
+    FOOT_Y = 206.5
 
     page = landscape(A4 if size == "A4" else B5)
     PW, PH = page
-    W0, H0 = 297, 210
     sc = min(PW / (W0 * mm), PH / (H0 * mm))
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=page)
@@ -760,25 +824,19 @@ def make_pdf(week_days, week_start, goals, size="A4"):
         else:
             c.drawString(x * mm, Y(y), clean(s))
 
-    def para(x, y, wmm, s, fsize, lead, maxl, color="#1e293b"):
-        lines = wrap(s, wmm * mm, fsize)
-        if len(lines) > maxl:
-            lines = lines[:maxl]
-            lines[-1] = lines[-1][:-1] + "…"
-        for i, ln in enumerate(lines):
-            text(x, y + i * lead, ln, fsize, color)
-        return len(lines)
+    def tline(x, y, s, wmm, fsize, color="#1e293b"):
+        text(x, y, fit_line(s, wmm, fsize), fsize, color)
 
-    def box(x, ytop, w, h, fill=None, stroke="#cbd5e1", r=1.2):
+    def box(x, ytop, w, h, fill=None, stroke=LINE, r=1.2, lw=0.4):
         if fill:
             c.setFillColor(HexColor(fill))
         if stroke:
             c.setStrokeColor(HexColor(stroke))
-            c.setLineWidth(0.4)
+            c.setLineWidth(lw)
         c.roundRect(x * mm, Y(ytop + h), w * mm, h * mm, r * mm, stroke=1 if stroke else 0, fill=1 if fill else 0)
 
     def check(x, ytop, size_mm, done):
-        box(x, ytop, size_mm, size_mm, fill="#0f172a" if done else None, stroke="#64748b", r=0.6)
+        box(x, ytop, size_mm, size_mm, fill=INK if done else None, stroke="#64748b", r=0.6)
         if done:
             c.setStrokeColor(HexColor("#ffffff"))
             c.setLineWidth(0.7)
@@ -789,98 +847,129 @@ def make_pdf(week_days, week_start, goals, size="A4"):
             c.drawPath(p, stroke=1, fill=0)
 
     def sec_title(x, y, label):
-        c.setFillColor(HexColor("#18181B"))
+        c.setFillColor(HexColor(INK))
         c.rect(x * mm, Y(y + 0.6), 1.4 * mm, 4 * mm, stroke=0, fill=1)
-        text(x + 3, y, label, 9, "#0f172a")
+        text(x + 3, y, label, 9, INK)
 
-    # ヘッダー
-    c.setFillColor(HexColor("#18181B"))
+    def one_line(s, wmm, fsize):
+        """目標欄などの1行トリミング（超過時は末尾「…」）"""
+        lines = summarize_for_pdf(s, 1, cpl(wmm, fsize), bullet=False)
+        return lines[0] if lines else ""
+
+    # ---------- ヘッダー ----------
+    c.setFillColor(HexColor(INK))
     c.rect(0, Y(14), W0 * mm, 14 * mm, stroke=0, fill=1)
     c.setFillColor(HexColor("#ECEAE4"))
     c.circle(12 * mm, Y(7), 1.6 * mm, stroke=0, fill=1)
     text(16, 9.2, "DEKICCHA", 13, "#ffffff")
     we = week_start + timedelta(days=6)
-    text(48, 9, f"学習手帳   {week_start.year}/{md(week_start)} 〜 {md(we)}", 9, "#cbd5e1")
+    text(48, 9, f"学習手帳   {week_start.year}/{md(week_start)} 〜 {md(we)}", 9, "#d4d4d8")
 
     c.setDash(2, 2)
     c.setStrokeColor(HexColor("#94a3b8"))
     c.setLineWidth(0.4)
-    c.line(W0 / 2 * mm, Y(18), W0 / 2 * mm, Y(203))
+    c.line(CENTER * mm, Y(18), CENTER * mm, Y(200))
     c.setDash()
 
-    # ---- 左ページ：目標 ----
-    x0, w = 10, W0 / 2 - 16
-    sec_title(x0, 24, "年間目標")
+    # ---------- 左ページ：目標（すべて固定行） ----------
+    sec_title(LX, S1_T, "年間目標")
     for i in range(5):
-        yt = 27 + i * 6
-        box(x0, yt, w, 5)
-        text(x0 + 2, yt + 3.6, f"0{i + 1}", 7, "#94a3b8")
-        para(x0 + 10, yt + 3.6, w - 12, goals["year"][i], 8, 3, 1)
+        yt, rh = S1_Y0 + i * S1_P, S1_P - 0.8
+        box(LX, yt, LW, rh)
+        text(LX + 2, yt + rh * 0.7, f"{i + 1:02d}", 7, MUTE)
+        tline(LX + 10, yt + rh * 0.7, one_line(goals["year"][i], LW - 12, 8), LW - 12, 8)
 
-    n_m = max(5, max([i + 1 for i, (g, v) in enumerate(goals["month"]) if g or v] + [0]))
-    sec_title(x0, 61, "今月の目標 ＆ 達成後の姿")
-    for i in range(n_m):
-        yt = 64 + i * 7
+    sec_title(LX, S2_T, "今月の目標 ＆ 達成後の姿")
+    GW = 60.0
+    for i in range(10):
+        yt, rh = S2_Y0 + i * S2_P, S2_P - 0.8
         g, v = goals["month"][i]
-        box(x0, yt, 62, 6)
-        text(x0 + 2, yt + 4.2, f"{i + 1:02d}", 7, "#94a3b8")
-        para(x0 + 9, yt + 4.2, 51, g, 7.5, 3, 1)
-        text(x0 + 64, yt + 4.2, "→", 9, "#0ea5e9")
-        box(x0 + 70, yt, w - 70, 6)
-        para(x0 + 72, yt + 4.2, w - 73, v, 7.5, 3, 1)
+        box(LX, yt, GW, rh)
+        text(LX + 2, yt + rh * 0.7, f"{i + 1:02d}", 7, MUTE)
+        tline(LX + 9, yt + rh * 0.7, one_line(g, GW - 10, 7.5), GW - 10, 7.5)
+        text(LX + GW + 2.5, yt + rh * 0.72, "→", 9, INK)
+        VX = LX + GW + 8
+        box(VX, yt, LW - GW - 8, rh)
+        tline(VX + 2, yt + rh * 0.7, one_line(v, LW - GW - 11, 7.5), LW - GW - 11, 7.5)
 
-    y3 = 64 + n_m * 7 + 4
-    sec_title(x0, y3, "直近2週間のアクション")
+    sec_title(LX, S3_T, "直近2週間のアクション")
+    CW = (LW - 4) / 2
     acts = goals["actions"]
-    n_a = max(6, max([i + 1 for i, (t, d) in enumerate(acts) if t] + [0]))
-    cw = (w - 4) / 2
-    for i in range(n_a):
-        col, row = i % 2, i // 2
-        yt = y3 + 3 + row * 6
-        xx = x0 + col * (cw + 4)
-        box(xx, yt, cw, 5)
-        check(xx + 1.5, yt + 1, 3, acts[i][1] and bool(acts[i][0]))
-        para(xx + 6, yt + 3.6, cw - 8, acts[i][0], 7.5, 3, 1)
+    for i in range(15):
+        col, row = i // 8, i % 8            # 左列 1〜8、右列 9〜15
+        xx = LX + col * (CW + 4)
+        yt, rh = S3_Y0 + row * S3_P, S3_P - 0.8
+        box(xx, yt, CW, rh)
+        text(xx + 1.5, yt + rh * 0.7, f"{i + 1:02d}", 6.5, MUTE)
+        check(xx + 7, yt + (rh - 3) / 2, 3, bool(acts[i][1]) and bool(str(acts[i][0]).strip()))
+        tline(xx + 11.5, yt + rh * 0.7, one_line(acts[i][0], CW - 13, 7.5), CW - 13, 7.5)
 
-    # ---- 右ページ：1週間 ----
-    x1, w1 = W0 / 2 + 6, W0 / 2 - 16
-    dW, tW = 20, 48
-    kW = w1 - dW - tW
-    box(x1, 19, w1, 6, fill="#18181B", stroke=None)
-    text(x1 + 4, 23.2, "日付", 7.5, "#ffffff")
-    text(x1 + dW + 3, 23.2, "1日の予定", 7.5, "#ffffff")
-    text(x1 + dW + tW + 3, 23.2, "1日のKPT", 7.5, "#ffffff")
-    for i, day in enumerate(week_days):
+    # ---------- 右ページ：1週間（7日×固定高） ----------
+    box(RX, HEAD_Y, RW, HEAD_H, fill=INK, stroke=None)
+    text(RX + 3, HEAD_Y + 4.2, "日付", 7.5, "#ffffff")
+    text(RX + DW + 3, HEAD_Y + 4.2, "1日の予定", 7.5, "#ffffff")
+    text(RX + DW + TW + 3, HEAD_Y + 4.2, "1日のKPT", 7.5, "#ffffff")
+
+    KPAD, KGAP = 1.5, 1.5
+    KCW = (KW - KPAD * 2 - KGAP) / 2          # 上段の1セル幅（K/P）
+    K_TOP_H, K_BOT_H = 11.0, 9.2              # 上段(K,P) / 下段(T) の固定高
+    KFS, KLEAD = 6.2, 3.0
+    CHIP = 3.0
+
+    def kpt_cell(x, ytop, w, h, letter, body, fill, stroke, chipcol, max_lines):
+        box(x, ytop, w, h, fill=fill, stroke=stroke, r=0.9, lw=0.35)
+        c.setFillColor(HexColor(chipcol))
+        c.roundRect((x + 0.7) * mm, Y(ytop + 0.7 + CHIP), CHIP * mm, CHIP * mm, 0.6 * mm, stroke=0, fill=1)
+        text(x + 0.7 + CHIP / 2, ytop + 0.7 + CHIP * 0.78, letter, 5.5, "#ffffff", "c")
+        tw = w - CHIP - 2.2
+        for j, ln in enumerate(summarize_for_pdf(body, max_lines, cpl(tw, KFS))):
+            tline(x + CHIP + 1.4, ytop + 3.1 + j * KLEAD, ln, tw, KFS, "#09090B")
+
+    for i in range(7):
+        day = week_days[i]
         d = day["date"]
-        yt = 26 + i * 24.3
-        rh = 23.5
-        box(x1, yt, w1, rh)
-        c.setStrokeColor(HexColor("#cbd5e1"))
+        yt = ROW_Y0 + i * ROW_P
+        box(RX, yt, RW, ROW_H, stroke=LINE)
+        c.setStrokeColor(HexColor(LINE))
         c.setLineWidth(0.4)
-        c.line((x1 + dW) * mm, Y(yt), (x1 + dW) * mm, Y(yt + rh))
-        c.line((x1 + dW + tW) * mm, Y(yt), (x1 + dW + tW) * mm, Y(yt + rh))
-        text(x1 + 2, yt + 7, md(d), 10, "#0f172a")
-        text(x1 + 2, yt + 12, f"({WEEKDAYS[d.weekday()]})", 8, "#475569")
-        mood = day["mood"].split(" ", 1)[-1] if day["mood"] else ""
-        if mood:
-            para(x1 + 2, yt + 17, dW - 3, mood, 6.5, 3, 2, "#64748b")
-        ty = yt + 4
-        for t in day["tasks"]:
-            lines = wrap(t["text"], (tW - 9) * mm, 7)[:2]
-            if ty + 3.2 * len(lines) > yt + rh:
-                break
-            check(x1 + dW + 2, ty - 2.6, 3, t["done"])
-            for j, ln in enumerate(lines):
-                text(x1 + dW + 6.5, ty + j * 3.2, ln, 7, "#94a3b8" if t["done"] else "#1e293b")
-            ty += 3.2 * len(lines) + 1.2
-        for idx, (lab, key, col) in enumerate([("K", "k", "#10b981"), ("P", "p", "#ef4444"), ("T", "t", "#3b82f6")]):
-            by = yt + 1.5 + idx * 7.4
-            c.setFillColor(HexColor(col))
-            c.roundRect((x1 + dW + tW + 2) * mm, Y(by + 3.2), 3.2 * mm, 3.2 * mm, 0.8 * mm, stroke=0, fill=1)
-            text(x1 + dW + tW + 2.75, by + 2.45, lab, 6.5, "#ffffff")
-            para(x1 + dW + tW + 6.5, by + 2.4, kW - 8, bulletize(day[key]), 6.5, 3, 2)
+        for vx in (RX + DW, RX + DW + TW):
+            c.line(vx * mm, Y(yt), vx * mm, Y(yt + ROW_H))
 
-    text(W0 / 2, 207, "決めるのは自分。シートは、計画をつくる『ものさし』です。", 7, "#94a3b8", "c")
+        # 日付
+        text(RX + 2, yt + 7.5, md(d), 10.5, INK)
+        text(RX + 2, yt + 12.5, f"({WEEKDAYS[d.weekday()]})", 8, "#475569")
+        mood = day["mood"].split(" ", 1)[-1] if day["mood"] else ""
+        for j, ln in enumerate(summarize_for_pdf(mood, 2, cpl(DW - 3, 6.2), bullet=False)):
+            tline(RX + 2, yt + 17.5 + j * 3.0, ln, DW - 3, 6.2, MUTE)
+
+        # 予定（最大6行。超過分は「+他N件」）
+        tasks = day["tasks"]
+        TFS, TLEAD = 7, 3.6
+        t_wmm = TW - 9.0
+        if len(tasks) > 6:
+            shown, rest = tasks[:5], len(tasks) - 5
+        else:
+            shown, rest = tasks, 0
+        per = 2 if len(tasks) <= 3 else 1
+        ly = 0
+        for t in shown:
+            lines = summarize_for_pdf(t["text"], per, cpl(t_wmm, TFS), bullet=False) or [""]
+            by = yt + 4.0 + ly * TLEAD
+            check(RX + DW + 2, by - 2.4, 2.8, t["done"])
+            for j, ln in enumerate(lines):
+                tline(RX + DW + 6, by + j * TLEAD, ln, t_wmm, TFS, "#A1A1AA" if t["done"] else "#1e293b")
+            ly += len(lines)
+        if rest:
+            text(RX + DW + 6, yt + 4.0 + 5 * TLEAD, f"+他{rest}件", 6.2, MUTE)
+
+        # KPT：上段 K | P、下段 T
+        kx = RX + DW + TW + KPAD
+        ky = yt + 1.2
+        kpt_cell(kx, ky, KCW, K_TOP_H, "K", day["k"], "#ECFDF5", "#6EE7B7", "#10b981", 3)
+        kpt_cell(kx + KCW + KGAP, ky, KCW, K_TOP_H, "P", day["p"], "#FEF2F2", "#FCA5A5", "#ef4444", 3)
+        kpt_cell(kx, ky + K_TOP_H + 1.0, KW - KPAD * 2, K_BOT_H, "T", day["t"], "#EFF6FF", "#93C5FD", "#3b82f6", 2)
+
+    text(CENTER, FOOT_Y, "決めるのは自分。シートは、計画をつくる『ものさし』です。", 7, "#94a3b8", "c")
     c.showPage()
     c.save()
     return buf.getvalue()
